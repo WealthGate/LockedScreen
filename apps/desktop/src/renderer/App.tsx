@@ -1665,7 +1665,7 @@ const ExamBuilder = ({ examId }: { examId?: string }) => {
                   }
                 />
               </LabelledField>
-              <LabelledField label="Allowed domains">
+              <LabelledField label="Additional allowed domains (optional)">
                 <Textarea
                   className="min-h-[96px]"
                   placeholder={"docs.google.com\nclassroom.google.com"}
@@ -5705,7 +5705,7 @@ const SettingsPage = () => {
 
         <Card className="space-y-5">
           <CardTitle>Network / URL Filter</CardTitle>
-          <LabelledField label="Allowed domains">
+          <LabelledField label="Additional allowed domains (optional)">
             <Textarea
               className="min-h-[120px]"
               value={packageDraft.browserPolicy.allowedDomains.join("\n")}
@@ -7007,7 +7007,7 @@ const LinkExamPage = () => {
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-slate-50 px-3 py-2.5">
           <div className="min-w-0 flex-1 text-sm text-slate-900 dark:text-slate-100">
             <span className="break-words">
-              Controlled hosted runtime. Navigation is limited to package-approved domains and URL rules.
+              Complete any website sign-in inside this exam window.
             </span>
             {hostedSubmitDetected ? <Badge className="bg-emerald-100 text-emerald-800">Form response page reached</Badge> : null}
           </div>

@@ -23,6 +23,8 @@ let activeSession: ActiveSessionState | null = null;
 let activePackage: ExamConfigPackage | null = null;
 let navigationGuard: NavigationGuard | null = null;
 let websiteSignIn: ReturnType<typeof createWebsiteSignInPolicy> | null = null;
+// Origins reached by main-frame redirects during this exam.
+const redirectOrigins = new Set<string>();
 let websiteAuthState: HostedWebsiteAuthState = "exam";
 let exitCleanupPending = false;
 
@@ -84,7 +86,10 @@ const urlAllowedByPolicy = (guard: NavigationGuard | null, targetUrl: string, au
 
   try {
     const target = new URL(targetUrl);
-    if (target.protocol !== "https:" || target.username || target.password) return false;
+    const start = guard.mode === "link" && guard.startUrl ? new URL(guard.startUrl) : null;
+    if (target.username || target.password) return false;
+    if (target.protocol !== "https:" && !(target.protocol === "http:" && target.origin === start?.origin)) return false;
+    if (start && target.href === start.href) return true;
     const domainAllowed = guard.allowedDomains.some(
       (domain) => target.hostname === domain || target.hostname.endsWith(`.${domain}`)
     );
@@ -97,10 +102,27 @@ const urlAllowedByPolicy = (guard: NavigationGuard | null, targetUrl: string, au
     const googleFormsAllowed = guard.mode === "link" && isHostedGoogleFormsUrl(target);
     const googleFormsScoreAllowed = guard.mode === "link" && isHostedGoogleFormsScoreUrl(target);
     const prefixAllowed = guard.allowedPrefixes?.some((prefix) => matchesUrlPrefix(target, prefix)) ?? false;
-    return domainAllowed || googleFormsAllowed || googleFormsScoreAllowed || prefixAllowed;
+    return Boolean(start && (target.origin === start.origin || redirectOrigins.has(target.origin))) || domainAllowed || googleFormsAllowed || googleFormsScoreAllowed || prefixAllowed;
   } catch {
     return false;
   }
+};
+
+// Some exam sites start OpenID Connect with a link or popup instead of a server redirect.
+const allowWebsiteSignInEntry = (contents: WebContents, value: string): boolean => {
+  if (activeSession?.mode !== "link" || activeSession.securityHold) return false;
+  if (urlAllowedByGuard(value)) return true;
+  const target = URL.parse(value);
+  if (!target || target.protocol !== "https:" || target.username || target.password || isWebsiteIdentityUrl(target)) return false;
+  const callbacks = target.searchParams.getAll("redirect_uri");
+  if (callbacks.length !== 1 || !target.searchParams.has("client_id") ||
+      !target.searchParams.get("scope")?.split(/\s+/).includes("openid")) return false;
+  const callback = URL.parse(callbacks[0]!);
+  const source = contents.getURL();
+  if (!callback || !urlAllowedByGuard(source) || URL.parse(source)?.origin !== callback.origin ||
+      !urlAllowedByGuard(callback.href) || websiteSignIn?.formNavigationAllowed(target) === false) return false;
+  redirectOrigins.add(target.origin);
+  return true;
 };
 
 export const urlAllowedByGuard = (targetUrl: string): boolean => urlAllowedByPolicy(navigationGuard, targetUrl);
@@ -113,12 +135,18 @@ const packageNavigationGuard = (config: ExamConfigPackage, mode: SessionStartReq
 
 export const assertExamNavigation = (config: ExamConfigPackage, mode: SessionStartRequest["mode"]): void => {
   if (mode === "link" && !urlAllowedByPolicy(packageNavigationGuard(config, mode), config.browserPolicy.startUrl ?? "")) {
-    throw new Error("The hosted exam start URL is not approved. Configure an HTTPS exam URL and its navigation policy before starting.");
+    throw new Error("The hosted exam start URL is not approved. Enter a valid HTTP or HTTPS exam URL before starting.");
   }
 };
 
 export const configureHostedPartition = (recordSecurityEvent: SecurityEventRecorder): void => {
   const targetSession = electronSession.fromPartition(hostedPartition);
+  targetSession.webRequest.onBeforeRedirect((details) => {
+    if (details.resourceType !== "mainFrame" || activeSession?.mode !== "link" || activeSession.securityHold ||
+        !urlAllowedByGuard(details.url)) return;
+    const next = URL.parse(details.redirectURL);
+    if (next?.protocol === "https:" && !next.username && !next.password) redirectOrigins.add(next.origin);
+  });
   targetSession.webRequest.onBeforeRequest((details, callback) => {
     // Covers redirects and programmatic webview.src/loadURL changes as well as user navigation.
     if (details.resourceType === "mainFrame") {
@@ -195,7 +223,7 @@ export const configureWebContents = (contents: WebContents, recordSecurityEvent:
     preferences.webviewTag = false;
   });
   contents.setWindowOpenHandler(({ url }) => {
-    if (contents.getType() === "webview" && urlAllowedByGuard(url)) {
+    if (contents.getType() === "webview" && allowWebsiteSignInEntry(contents, url)) {
       // Keep approved popups inside the locked exam webview instead of opening a normal browser window.
       void contents.loadURL(url).catch(() => notifyWebsiteAuth("blocked"));
     } else {
@@ -227,7 +255,7 @@ export const configureWebContents = (contents: WebContents, recordSecurityEvent:
       if (state) notifyWebsiteAuth(state);
     });
     contents.on("will-navigate", (event, url) => {
-      if (!activeSession || activeSession.securityHold || !urlAllowedByGuard(url)) {
+      if (!allowWebsiteSignInEntry(contents, url)) {
         event.preventDefault();
         notifyWebsiteAuth("blocked", activeSession?.securityHold ? "SESSION-HOLD" : blockedWebsiteStep(url));
         void recordSecurityEvent("navigation", "warning", "Blocked navigation outside the approved exam/sign-in policy.");
@@ -421,6 +449,7 @@ export const endManagedSession = async (
   reason: string,
   recordSecurityEvent: SecurityEventRecorder
 ): Promise<void> => {
+  redirectOrigins.clear();
   const clearHostedData = activePackage?.sessionPolicy.clearSessionOnEnd && activeSession?.mode === "link";
   activeSession = null;
   activePackage = null;

@@ -15,7 +15,7 @@ test('hosted navigation filters redirects, programmatic loads, popups and webvie
         export const screen = { getDisplayMatching: () => ({ bounds: { x: 0, y: 0, width: 1920, height: 1080 } }) };
         const state = globalThis.examNavigationTest;
         export const session = { fromPartition: () => ({
-          webRequest: { onBeforeRequest: callback => { state.request = callback; } },
+          webRequest: { onBeforeRedirect: callback => { state.redirect = callback; }, onBeforeRequest: callback => { state.request = callback; } },
           setPermissionRequestHandler: callback => { state.permission = callback; },
           setPermissionCheckHandler: callback => { state.checkPermission = callback; },
           on() {}
@@ -34,7 +34,7 @@ test('hosted navigation filters redirects, programmatic loads, popups and webvie
   };
   const contents = type => {
     const handlers = new Map(); const loaded = [];
-    return { handlers, loaded, getType: () => type, setWindowOpenHandler: callback => handlers.set('popup', callback),
+    return { handlers, loaded, getURL: () => config.browserPolicy.startUrl, getType: () => type, setWindowOpenHandler: callback => handlers.set('popup', callback),
       on: (event, callback) => handlers.set(event, callback), loadURL: async url => loaded.push(url) };
   };
   const main = contents('window'); const guest = contents('webview');
@@ -49,8 +49,8 @@ test('hosted navigation filters redirects, programmatic loads, popups and webvie
   };
   try {
     assert.deepEqual(request('https://exam.example/start'), { cancel: true }, 'no webview navigation outside an exam');
-    assert.throws(() => controller.assertExamNavigation({ ...config, browserPolicy: { ...config.browserPolicy, startUrl: 'http://exam.example/start' } }, 'link'), /HTTPS exam URL/);
-    assert.throws(() => controller.assertExamNavigation({ ...config, browserPolicy: { ...config.browserPolicy, startUrl: 'https://other.example/start' } }, 'link'), /not approved/);
+    assert.doesNotThrow(() => controller.assertExamNavigation({ ...config, browserPolicy: { ...config.browserPolicy, startUrl: 'http://exam.example/start' } }, 'link'));
+    assert.doesNotThrow(() => controller.assertExamNavigation({ ...config, browserPolicy: { ...config.browserPolicy, startUrl: 'https://other.example/start' } }, 'link'));
     await controller.beginManagedSession(null, { examId: 'exam', packageId: 'package', mode: 'link' }, config, audit);
     const cases = [
       ['https://exam.example/start', true], ['https://exam.example.evil/start', false],
@@ -69,11 +69,26 @@ test('hosted navigation filters redirects, programmatic loads, popups and webvie
       assert.equal(controller.urlAllowedByGuard(url), allowed, url);
       assert.deepEqual(request(url), allowed ? {} : { cancel: true }, `network enforcement: ${url}`);
     }
+    const login = 'https://sso.school.example/login';
+    const redirect = (url, redirectURL, resourceType = 'mainFrame') => state.redirect({ url, redirectURL, resourceType });
+    redirect(config.browserPolicy.startUrl, login, 'subFrame');
+    redirect('https://unrelated.example', login);
+    assert.deepEqual(request(login), { cancel: true });
+    redirect(config.browserPolicy.startUrl, login);
+    assert.deepEqual(request(login), {});
+    assert.deepEqual(request('https://sso.school.example/challenge'), {});
+    redirect(login, 'https://tenant.example/quiz');
+    assert.deepEqual(request('https://tenant.example/quiz'), {});
+    assert.deepEqual(request(config.browserPolicy.startUrl), {});
     assert.deepEqual(request('https://ssl.gstatic.com/forms/scripts.js', 'script'), {}, 'asset loading does not grant navigation');
     assert.deepEqual(main.handlers.get('popup')({ url: 'https://exam.example/start' }), { action: 'deny' });
     assert.equal(main.loaded.length, 0, 'root application must never be replaced with a hosted page');
     assert.deepEqual(guest.handlers.get('popup')({ url: 'https://exam.example/start' }), { action: 'deny' });
     assert.deepEqual(guest.loaded, ['https://exam.example/start']);
+    const oidc = new URL('https://district.example/authorize?client_id=exam&scope=openid&redirect_uri=https://exam.example/callback');
+    guest.handlers.get('popup')({ url: oidc.href });
+    assert.equal(guest.loaded.at(-1), oidc.href);
+    assert.deepEqual(request('https://district.example/challenge'), {});
     let blocked = false;
     main.handlers.get('will-attach-webview')({ preventDefault() { blocked = true; } }, {}, { src: 'https://evil.example' });
     assert.equal(blocked, true);
@@ -90,6 +105,7 @@ test('hosted navigation filters redirects, programmatic loads, popups and webvie
     await controller.beginManagedSession(null, { examId: 'form', packageId: 'form-package', mode: 'link' }, {
       ...config, browserPolicy: { ...config.browserPolicy, startUrl: form, allowedDomains: ['google.com', 'youtube.com'] }
     }, audit);
+    assert.deepEqual(request(login), { cancel: true }, 'redirect grants end with the exam');
     const signIn = 'https://accounts.google.com/ServiceLogin?continue=' + encodeURIComponent(form);
     assert.deepEqual(request(form), {});
     assert.deepEqual(request(signIn), {}, 'Forms website sign-in must not be blanket-blocked');

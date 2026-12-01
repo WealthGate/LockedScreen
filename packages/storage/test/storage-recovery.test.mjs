@@ -188,7 +188,7 @@ test("hosted exam addresses save, update their inherited policy and reject unusa
     const policy = second.configPackages.find(item => item.examId === base.id).browserPolicy;
     assert.equal(policy.startUrl, "https://school.example.edu/updated");
     assert.equal(policy.urlRules[0].pattern, "https://school.example.edu");
-    await assert.rejects(save("unfinished address"), /valid HTTPS exam URL/);
+    await assert.rejects(save("unfinished address"), /valid HTTP or HTTPS exam URL/);
     assert.deepEqual((await createStorageService(dir).getSnapshot()).exams[0], second.exams[0]);
   });
 });

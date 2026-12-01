@@ -333,7 +333,7 @@ const hostedExamUrl = (input?: string): URL | undefined => {
   const address = /^[\w-]+(?:\.[\w-]+)+(?::\d+)?(?:[/?#]|$)/.test(value) ? `https://${value}` : value;
   try {
     const url = new URL(address);
-    if (url.protocol === "https:" && !url.username && !url.password) return url;
+    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password) return url;
   } catch {
     // An unfinished address in a legacy draft has no usable start rule.
   }
@@ -909,7 +909,7 @@ class JsonStorageService implements StorageService {
 
     if (nextExam.mode === "link" && nextExam.linkConfig?.url.trim()) {
       const url = hostedExamUrl(nextExam.linkConfig.url);
-      if (!url) throw new Error("Enter a valid HTTPS exam URL, or leave the URL blank to save a draft.");
+      if (!url) throw new Error("Enter a valid HTTP or HTTPS exam URL, or leave the URL blank to save a draft.");
       nextExam.linkConfig = { ...nextExam.linkConfig, url: url.href };
     }
 
